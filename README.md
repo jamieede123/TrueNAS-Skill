@@ -1,6 +1,6 @@
-# truenas-scale skill
+# TrueNAS Scale Claude SKILL
 
-A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket API — the only API that survives TrueNAS 26.04, where the legacy REST endpoints are removed.
+A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket API
 
 > ## ⚠️ Use a Readonly Admin. Seriously.
 >
@@ -112,6 +112,15 @@ Full flag reference, file upload/download, bulk calls, library API: see [ADVANCE
 - `.env` is gitignored. Never commit `TRUENAS_API_KEY`.
 
 Full rationale and hardening checklist: [ADVANCED.md](ADVANCED.md#security).
+
+## Collaborators & Contact
+
+Maintained by **Jamie Ede**.
+
+- LinkedIn: [linkedin.com/in/jamie-ede-5622a662](https://www.linkedin.com/in/jamie-ede-5622a662/)
+- Issues & PRs: open one on this repo — the fastest way to get a fix or feature in.
+
+Want to collaborate? Bug reports, new reference guides for TrueNAS subsystems, additional CLI ergonomics, and hardening tips are all welcome. Reach out on LinkedIn or by email if you'd rather chat before opening a PR.
 
 ## License
 
