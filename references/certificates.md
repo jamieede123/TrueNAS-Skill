@@ -27,7 +27,7 @@ node scripts/truenas.mjs --job certificate.create '[{
   "organization": "Home Lab",
   "email": "admin@example.com",
   "common": "nas.local",
-  "san": ["nas.local","192.168.1.40"]
+  "san": ["nas.local","192.0.2.40"]
 }]'
 ```
 

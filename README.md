@@ -1,6 +1,6 @@
 # TrueNAS Scale Claude SKILL
 
-A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket API
+A Claude skill for driving **TrueNAS SCALE** over its [JSON-RPC 2.0 / WebSocket API](https://api.truenas.com/v25.04/jsonrpc.html).
 
 > ## ⚠️ Use a Readonly Admin. Seriously.
 >
@@ -17,18 +17,18 @@ A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket A
 
 ## Prerequisites
 
-- **TrueNAS SCALE** — 24.10 (Electric Eel) or newer. The skill targets the JSON-RPC 2.0 / WebSocket API; legacy REST is **not** supported and is removed entirely in 26.04.
+- **[TrueNAS SCALE](https://www.truenas.com/docs/scale/)** — 24.10 (Electric Eel) or newer. The skill targets the [JSON-RPC 2.0 / WebSocket API](https://api.truenas.com/v25.04/jsonrpc.html); the legacy REST API is **not** supported and is [removed entirely in 26.04](https://www.truenas.com/docs/scale/26/gettingstarted/versionnotes/).
 - **Network reachability** to the NAS over **HTTPS / WSS** (the skill refuses plain HTTP — TrueNAS auto-revokes API keys sent over an unencrypted connection). Self-signed certs are fine; see [ADVANCED.md](ADVANCED.md#tls) for `NODE_TLS_REJECT_UNAUTHORIZED` notes.
-- **Node.js 18+** (uses native `fetch` and ESM). Check with `node --version`.
+- **[Node.js 18+](https://nodejs.org/)** (uses native `fetch` and ESM). Check with `node --version`.
 - **A TrueNAS user account** you can attach an API key to. Local user is fine; LDAP/AD users work too.
-- **Claude Code** (or another skill-aware Claude client) installed and able to read from `~/.claude/skills/` or a project-local `.claude/skills/`.
+- **[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)** (or another skill-aware Claude client) installed and able to read from `~/.claude/skills/` or a project-local `.claude/skills/`.
 - **`git`** if you want to clone rather than download a zip — optional.
 
 ## Install (~3 minutes)
 
-**1.** In the TrueNAS UI → **Credentials → Users → Add**:
+**1.** In the TrueNAS UI → **[Credentials → Users → Add](https://www.truenas.com/docs/scale/25.10/scaletutorials/credentials/manageusers/)**:
 - Username: `claude-skill`
-- **TrueNAS Access**: ✅ → **Readonly Admin**
+- **TrueNAS Access**: ✅ → **[Readonly Admin](https://www.truenas.com/docs/scale/25.10/scaletutorials/credentials/adminroles/)**
 - **Disable Password**: ✅
 - SMB / Shell / SSH Access: all off
 
@@ -36,7 +36,7 @@ Example of the form filled out correctly:
 
 ![Add User form configured for the claude-skill readonly user](create-non-admin.png)
 
-**2.** **Credentials → API Keys → Add** under that user → copy the key (shown once).
+**2.** **[Credentials → API Keys → Add](https://www.truenas.com/docs/scale/25.10/scaletutorials/toptoolbar/managingapikeys/)** under that user → copy the key (shown once).
 
 Step 1 — open the API Keys page and click **Add**:
 
@@ -69,7 +69,7 @@ node scripts/truenas.mjs --ping
 
 Done. Ask Claude *"check my NAS health"* and the skill kicks in.
 
-> **Need write access?** Edit the user, swap **Readonly Admin** for a stronger role. The existing API key picks up new permissions on next call — no need to mint a new one. Custom least-privilege roles: see [ADVANCED.md](ADVANCED.md#custom-roles).
+> **Need write access?** Edit the user, swap **Readonly Admin** for a stronger role (full list: [Role-Based Access Control](https://api.truenas.com/v25.04/rbac.html)). The existing API key picks up new permissions on next call — no need to mint a new one. Custom least-privilege roles: see [ADVANCED.md](ADVANCED.md#custom-roles).
 
 > **PowerShell?** Inline JSON params (`'[{"name":"…"}]'`) need special handling — see [ADVANCED.md](ADVANCED.md#powershell-json-quoting) before running write methods.
 
@@ -107,11 +107,20 @@ Full flag reference, file upload/download, bulk calls, library API: see [ADVANCE
 
 ## Security at a glance
 
-- Don't use a Full Admin key. The Quickstart's Readonly Admin is the safe default.
+- Don't use a Full Admin key. The Quickstart's Readonly Admin is the safe default. ([RBAC reference](https://api.truenas.com/v25.04/rbac.html))
 - Always `https://` / `wss://` — TrueNAS auto-revokes keys used over plain HTTP.
 - `.env` is gitignored. Never commit `TRUENAS_API_KEY`.
 
 Full rationale and hardening checklist: [ADVANCED.md](ADVANCED.md#security).
+
+## Further reading
+
+- [TrueNAS SCALE documentation hub](https://www.truenas.com/docs/scale/) — top-level docs.
+- [JSON-RPC 2.0 over WebSocket API](https://api.truenas.com/v25.04/jsonrpc.html) — the wire protocol this skill speaks.
+- [API method reference](https://api.truenas.com/) — every method, every version (use the version dropdown to match your box).
+- [Role-Based Access Control](https://api.truenas.com/v25.04/rbac.html) — role atoms (`READONLY_ADMIN`, `DATASET_WRITE`, …) and what each unlocks.
+- [Managing Users](https://www.truenas.com/docs/scale/25.10/scaletutorials/credentials/manageusers/) · [Managing API Keys](https://www.truenas.com/docs/scale/25.10/scaletutorials/toptoolbar/managingapikeys/) · [Managing Privileges](https://www.truenas.com/docs/scale/credentials/privileges/manageprivileges/) — UI walkthroughs for the Quickstart steps.
+- [26.04 version notes](https://www.truenas.com/docs/scale/26/gettingstarted/versionnotes/) — confirms REST is removed; plan ahead.
 
 ## Collaborators & Contact
 

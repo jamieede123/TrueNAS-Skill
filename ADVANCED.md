@@ -28,7 +28,7 @@ The legacy REST API (`/api/v2.0/`) is deprecated in TrueNAS 25.04 and **removed 
 
 **Don't run this skill with a `truenas_admin` / Full Admin API key.** From TrueNAS 25.04 onwards API keys are tied to a user account and inherit that user's privileges — a key minted under `truenas_admin` can wipe pools, delete users, reconfigure networking, and reboot the box. An LLM that gets a confused instruction (or a leaked `.env`) shouldn't have that much rope.
 
-TrueNAS uses **role-based access control** ([docs](https://www.truenas.com/docs/scale/scaletutorials/credentials/managelocalusers/)). You create a local user, assign them a group, then attach a **privilege** to the group that grants specific **roles** (e.g. `READONLY_ADMIN`, `SHARING_SMB_WRITE`, `DATASET_WRITE`). The API key issued under that user inherits those roles and *nothing else*.
+TrueNAS uses **role-based access control** ([RBAC reference](https://api.truenas.com/v25.04/rbac.html) · [Privileges UI guide](https://www.truenas.com/docs/scale/credentials/privileges/manageprivileges/)). You create a local user, assign them a group, then attach a **privilege** to the group that grants specific **roles** (e.g. `READONLY_ADMIN`, `SHARING_SMB_WRITE`, `DATASET_WRITE`). The API key issued under that user inherits those roles and *nothing else*.
 
 Discover the roles available on your TrueNAS version — they evolve release-to-release:
 
