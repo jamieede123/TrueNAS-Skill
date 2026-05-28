@@ -82,7 +82,7 @@ body:
     id: actual
     attributes:
       label: Actual behavior
-      placeholder: e.g. "The process exits with `Error: Unexpected server response: 401`."
+      placeholder: 'e.g. "The process exits with `Error: Unexpected server response: 401`."'
     validations:
       required: true
 
