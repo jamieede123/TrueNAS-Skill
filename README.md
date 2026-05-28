@@ -2,6 +2,19 @@
 
 A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket API — the only API that survives TrueNAS 26.04, where the legacy REST endpoints are removed.
 
+> ## ⚠️ Use a Readonly Admin. Seriously.
+>
+> This skill hands an LLM a live API key to your NAS. If you give it a **Full Admin** key, a single bad call — yours, the model's, or a prompt-injected one from a file it just read — can:
+>
+> - **Destroy data:** delete datasets, snapshots, pools, or replication targets. ZFS doesn't have an undo button.
+> - **Lock you out:** disable your user, rotate root, change network/DNS so the NAS is unreachable.
+> - **Expose data:** create new SMB/NFS shares, open ports, mint new API keys, disable 2FA.
+> - **Cripple the box:** stop services, uninstall apps, kick off destructive jobs (scrub/resilver/reboot), wipe disks.
+>
+> The Quickstart below provisions a **Readonly Admin** for a reason: it can answer every "how's my NAS doing?" question and **cannot** change a single thing. Start there. Only escalate when you have a specific write task in mind, and **drop back to readonly** when you're done.
+>
+> If you're tempted to skip this because "it's just for me on my LAN" — the API key lives in `.env`, gets read by tools, gets passed through prompts. The blast radius is not just you typing commands.
+
 ## Install (~3 minutes)
 
 **1.** In the TrueNAS UI → **Credentials → Users → Add**:
