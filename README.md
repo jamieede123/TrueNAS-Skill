@@ -15,6 +15,15 @@ A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket A
 >
 > If you're tempted to skip this because "it's just for me on my LAN" — the API key lives in `.env`, gets read by tools, gets passed through prompts. The blast radius is not just you typing commands.
 
+## Prerequisites
+
+- **TrueNAS SCALE** — 24.10 (Electric Eel) or newer. The skill targets the JSON-RPC 2.0 / WebSocket API; legacy REST is **not** supported and is removed entirely in 26.04.
+- **Network reachability** to the NAS over **HTTPS / WSS** (the skill refuses plain HTTP — TrueNAS auto-revokes API keys sent over an unencrypted connection). Self-signed certs are fine; see [ADVANCED.md](ADVANCED.md#tls) for `NODE_TLS_REJECT_UNAUTHORIZED` notes.
+- **Node.js 18+** (uses native `fetch` and ESM). Check with `node --version`.
+- **A TrueNAS user account** you can attach an API key to. Local user is fine; LDAP/AD users work too.
+- **Claude Code** (or another skill-aware Claude client) installed and able to read from `~/.claude/skills/` or a project-local `.claude/skills/`.
+- **`git`** if you want to clone rather than download a zip — optional.
+
 ## Install (~3 minutes)
 
 **1.** In the TrueNAS UI → **Credentials → Users → Add**:
@@ -23,7 +32,19 @@ A Claude skill for driving **TrueNAS SCALE** over its JSON-RPC 2.0 / WebSocket A
 - **Disable Password**: ✅
 - SMB / Shell / SSH Access: all off
 
+Example of the form filled out correctly:
+
+![Add User form configured for the claude-skill readonly user](create-non-admin.png)
+
 **2.** **Credentials → API Keys → Add** under that user → copy the key (shown once).
+
+Step 1 — open the API Keys page and click **Add**:
+
+![API Keys page with Add button highlighted](API-KEY-step1.png)
+
+Step 2 — name the key, attach it to the `claude-skill` user, and copy the generated key:
+
+![API key creation form attached to the claude-skill user](API-KEY-step2.png)
 
 **3.** In this directory:
 ```bash
