@@ -1,0 +1,100 @@
+name: Bug report
+description: Something in the skill or CLI isn't working as expected
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug. Please fill in as much detail as you can — it makes triage dramatically faster.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checks
+      description: Quick sanity checks before we dig in.
+      options:
+        - label: I'm connecting to TrueNAS over `https://` / `wss://` (not plain HTTP).
+          required: true
+        - label: I've searched [existing issues](https://github.com/jamieede123/TrueNAS-Skill/issues?q=is%3Aissue) and this isn't a duplicate.
+          required: true
+        - label: My API key is attached to a user that has the role required for what I'm trying to do (Readonly Admin can't perform writes).
+          required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences describing what's broken.
+      placeholder: e.g. `node scripts/truenas.mjs --watch alert.list` exits immediately with "Unexpected close" instead of streaming.
+    validations:
+      required: true
+
+  - type: input
+    id: truenas-version
+    attributes:
+      label: TrueNAS SCALE version
+      description: Exact version string from System → General, e.g. `25.10.0.2` or `24.10.1`.
+      placeholder: "25.10.0.2"
+    validations:
+      required: true
+
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      description: Output of `node --version`.
+      placeholder: "v20.11.1"
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Client OS
+      description: The OS you're running the skill / CLI from.
+      placeholder: "Windows 11 / macOS 14.4 / Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      description: Exact commands or prompts. Redact your API key / hostname if needed.
+      placeholder: |
+        1. `cp .env.example .env` and fill in TRUENAS_URL / USERNAME / API_KEY
+        2. Run `node scripts/truenas.mjs system.info`
+        3. Observe error
+      render: shell
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: e.g. "I expected a JSON object describing my system."
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      placeholder: e.g. "The process exits with `Error: Unexpected server response: 401`."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / error output
+      description: Paste any stack traces or stderr. **Do not include your API key.**
+      render: shell
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Anything else that might help — TrueNAS apps in use, unusual networking (reverse proxy, self-signed cert), recent NAS updates, etc.

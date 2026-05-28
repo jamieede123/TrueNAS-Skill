@@ -1,0 +1,59 @@
+name: Feature request
+description: Suggest a new capability, reference guide, or CLI ergonomics improvement
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion! New reference guides for TrueNAS subsystems, additional CLI helpers, and hardening tips are all welcome.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checks
+      options:
+        - label: I've searched [existing issues](https://github.com/jamieede123/TrueNAS-Skill/issues?q=is%3Aissue) and this isn't already requested.
+          required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences describing the feature.
+      placeholder: e.g. "Add a `--diff` mode to compare two snapshots and print changed files."
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: What are you trying to do? What's painful about the current state?
+      placeholder: e.g. "I want to know what changed between nightly snapshots so I can decide which one to roll back to. Today I have to SSH in and run `zfs diff` manually."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How might this look? Sketch a CLI invocation, a SKILL.md addition, a new reference guide, etc.
+      placeholder: |
+        e.g.
+        ```
+        node scripts/truenas.mjs --diff tank/data@2026-05-27 tank/data@2026-05-28
+        ```
+        Wraps the `pool.snapshot.diff` job and prints added/modified/removed paths.
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches you thought about, and why you'd prefer this one.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Links to TrueNAS API methods, related issues, screenshots, etc.

@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setup / quickstart help
+    url: https://github.com/jamieede123/TrueNAS-Skill/blob/main/README.md#install-3-minutes
+    about: Trouble installing or first run failing? The README quickstart covers the common gotchas (HTTPS-only, readonly user, .env config).
+  - name: Advanced configuration
+    url: https://github.com/jamieede123/TrueNAS-Skill/blob/main/ADVANCED.md
+    about: Custom roles, scripted provisioning, full CLI reference, library usage, hardening.
+  - name: Security disclosure (private)
+    url: https://www.linkedin.com/in/jamie-ede-5622a662/
+    about: Please don't file public issues for security problems. Reach out on LinkedIn for a private channel.
+  - name: General questions / collaboration
+    url: https://www.linkedin.com/in/jamie-ede-5622a662/
+    about: Want to chat before opening an issue or PR? LinkedIn is the fastest way to reach the maintainer.
