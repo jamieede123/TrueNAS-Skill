@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Setup / quickstart help
-    url: https://github.com/jamieede123/TrueNAS-Skill/blob/main/README.md#install-3-minutes
+    url: https://github.com/jamieede123/TrueNAS-Skill/blob/main/README.md#install
     about: Trouble installing or first run failing? The README quickstart covers the common gotchas (HTTPS-only, readonly user, .env config).
   - name: Advanced configuration
     url: https://github.com/jamieede123/TrueNAS-Skill/blob/main/ADVANCED.md
