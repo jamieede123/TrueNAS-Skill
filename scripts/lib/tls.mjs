@@ -13,6 +13,7 @@ export function openTls(config) {
   return new Promise((resolve, reject) => {
     const socket = connect({
       host: hostname, port,
+      autoSelectFamily: true, // off by default in Node 18
       ...(isIP(hostname) ? {} : { servername: hostname }),
       ...(tls.ca ? { ca: tls.ca } : {}),
       // A pinned certificate is compared below, so a self-signed one is fine.

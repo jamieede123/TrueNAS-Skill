@@ -9,6 +9,20 @@ const start = async (o) => (nas = await startNas(o));
 afterEach(async () => { await nas?.stop(); nas = null; });
 const wsPath = () => nas.paths.find((p) => p !== "/api/versions");
 
+describe("a name with several addresses", () => {
+  test("tries the next address when the first does not answer", async () => {
+    const nas = await startNas();
+    // The NAS only listens on IPv4, and the name gives IPv6 first.
+    const preload = `data:text/javascript,${encodeURIComponent(`import dns from "node:dns";
+      const both = [{ address: "::1", family: 6 }, { address: "127.0.0.1", family: 4 }];
+      dns.lookup = (name, options, done) => options.all ? done(null, both) : done(null, "::1", 6);`)}`;
+    try {
+      const r = await run(nas, ["--ping"], { env: { NODE_OPTIONS: `--import=${preload}` } });
+      assert.equal(r.code, 0, r.stderr);
+    } finally { await nas.stop(); }
+  });
+});
+
 describe("API version", { concurrency: false }, () => {
   const cases = [
     [["v25.04.0", "v25.10.4", "v25.10.5"], "/api/v25.10.5", null],
