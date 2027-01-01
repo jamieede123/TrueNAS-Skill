@@ -1,63 +1,70 @@
 # Networking
 
-TrueNAS keeps network changes pending until you commit them — many config methods need a `network.commit` + `network.checkin` afterwards or they'll roll back after a timeout. This is a safety feature: if you lock yourself out, the system reverts.
+Interface changes wait until `interface.commit` applies them. TrueNAS then undoes them by itself unless `interface.checkin` arrives in time, so a mistake does not lock you out. Changes to DNS, gateway, hostname and static routes apply at once and are not undone.
 
 ## Interfaces
 
 ```bash
-# All interfaces with IP + link state
-node scripts/truenas.mjs --query interface.query \
-  --select name,type,state.link_state,aliases
-
-# Just physical NICs
-node scripts/truenas.mjs --query interface.query --filter type = PHYSICAL
-
-# Single interface details
+node scripts/truenas.mjs --query interface.query --select name,type,state.link_state,state.aliases
 node scripts/truenas.mjs --query interface.query --filter name = eno1 --get
+
+# The interface this connection uses
+node scripts/truenas.mjs interface.websocket_interface
 ```
 
-### Editing an interface
+### Changing one
+
+Tell the user the new address before you start. After the commit, the NAS may only answer there.
 
 ```bash
-# Set static IPv4 on eno1 — note: PENDING until commit
-node scripts/truenas.mjs interface.update '["eno1",{
+# 1. Prepare the change. Nothing happens on the network yet.
+node scripts/truenas.mjs interface.update '["eno1", {
   "ipv4_dhcp": false,
-  "aliases": [{"type":"INET","address":"10.0.0.5","netmask":24}]
+  "aliases": [{"type": "INET", "address": "10.0.0.5", "netmask": 24}]
 }]'
 
-# Commit pending changes (will revert in 60s if you don't check in)
-node scripts/truenas.mjs --job network.commit '[{"rollback":true,"checkin_timeout":60}]'
+# 2. Check what is waiting
+node scripts/truenas.mjs interface.has_pending_changes
 
-# Confirm — keeps the changes
-node scripts/truenas.mjs network.checkin
+# 3. Apply it. It is undone after 120 seconds without a check-in.
+node scripts/truenas.mjs interface.commit '[{"rollback": true, "checkin_timeout": 120}]'
+
+# 4. If the NAS still answers, keep the change
+node scripts/truenas.mjs interface.checkin
 ```
 
-### Bridges, bonds (LAGG), VLANs
+- If the address changes, put the new one in front of step 4, both when getting the code and when running it: `TRUENAS_URL=https://10.0.0.5 node scripts/truenas.mjs interface.checkin`
+- Get the confirmation codes for steps 3 and 4 before you run step 3, and have the user agree to both, because the time limit runs during step 4. Asking for a code contacts nothing, and the code stays the same for the same command and `TRUENAS_URL`.
+- If step 3 ends with "outcome unknown", that is normal: the connection dropped. Go on to step 4, and if the NAS does not answer, wait for the undo.
+- `interface.rollback` drops changes that were prepared. `interface.checkin_waiting` shows the seconds left.
+
+### Bonds, VLANs, bridges
+
+These are prepared in the same way, and need the same commit and check-in.
 
 ```bash
-# Create a bond (link aggregation)
 node scripts/truenas.mjs interface.create '[{
   "type": "LINK_AGGREGATION",
   "name": "bond0",
   "lag_protocol": "LACP",
-  "lag_ports": ["eno1","eno2"],
+  "lag_ports": ["eno1", "eno2"],
   "ipv4_dhcp": true
 }]'
 
-# VLAN tagging
 node scripts/truenas.mjs interface.create '[{
   "type": "VLAN",
   "name": "vlan10",
   "vlan_parent_interface": "bond0",
   "vlan_tag": 10,
-  "aliases": [{"type":"INET","address":"10.10.0.5","netmask":24}]
+  "aliases": [{"type": "INET", "address": "10.10.0.5", "netmask": 24}]
 }]'
 
-# Bridge (used to give VMs an interface)
+# A bridge lets VMs share the network. Move the address from eno1 to the bridge in the same commit.
 node scripts/truenas.mjs interface.create '[{
   "type": "BRIDGE",
   "name": "br0",
-  "bridge_members": ["eno1"]
+  "bridge_members": ["eno1"],
+  "aliases": [{"type": "INET", "address": "10.0.0.5", "netmask": 24}]
 }]'
 ```
 
@@ -65,42 +72,25 @@ node scripts/truenas.mjs interface.create '[{
 
 ```bash
 node scripts/truenas.mjs network.configuration.config
-node scripts/truenas.mjs network.configuration.update '[{
-  "hostname": "truenas",
-  "domain": "lan",
-  "ipv4gateway": "10.0.0.1",
-  "nameserver1": "10.0.0.1",
-  "nameserver2": "1.1.1.1"
-}]'
+
+# The addresses, routes and name servers in use now
+node scripts/truenas.mjs network.general.summary
+
+node scripts/truenas.mjs network.configuration.update '[{"nameserver1": "10.0.0.1", "nameserver2": "1.1.1.1"}]'
 ```
+
+There is no method for a DNS lookup. To test name resolution, run something that needs it, such as `update.status`.
 
 ## Static routes
 
 ```bash
 node scripts/truenas.mjs --query staticroute.query
-node scripts/truenas.mjs staticroute.create '[{
-  "destination": "10.20.0.0/16",
-  "gateway": "10.0.0.254",
-  "description": "lab net"
-}]'
+node scripts/truenas.mjs staticroute.create '[{"destination": "10.20.0.0/16", "gateway": "10.0.0.254", "description": "lab"}]'
 node scripts/truenas.mjs staticroute.delete '[ROUTE_ID]'
 ```
 
-## In-flight checks
+## Before changing the network
 
-```bash
-# Are there uncommitted pending changes?
-node scripts/truenas.mjs interface.has_pending_changes
-
-# What would change if we committed
-node scripts/truenas.mjs network.general.summary
-
-# DNS test
-node scripts/truenas.mjs dnsclient.forward_lookup '[{"names":["github.com"]}]'
-```
-
-## Gotchas
-
-- **Always plan a checkin.** If you change anything that could affect connectivity (gateway, primary NIC, firewall), use `--job network.commit '[{"rollback":true,"checkin_timeout":60}]'` then verify the connection still works, then `network.checkin`. Otherwise it auto-rolls back.
-- **Don't change the management interface from this script while it's the one you're connected through.** You will lose the WebSocket.
-- **`interface.update` on a DHCP iface — set `ipv4_dhcp: false` AND add an alias** in the same call, or the box ends up with no IP.
+- Ask whether the user can reach the console (a screen and keyboard, or IPMI) in case the NAS stops answering.
+- Turning off DHCP without giving an address leaves the interface with none.
+- Never use `"rollback": false`. It removes the automatic undo.

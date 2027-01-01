@@ -20,5 +20,8 @@ jobs:
           PAT_GIT: ${{ secrets.PAT_GIT }}
         run: |
           REMOTE="https://x-access-token:${PAT_GIT}@github.com/jamieede123/TrueNAS-Skill.git"
-          git push --force "$REMOTE" refs/heads/main:refs/heads/main
-          git push --force "$REMOTE" --tags
+          # No --force: if GitHub has commits that are missing here (a merged pull
+          # request, for example), this fails instead of erasing them. To fix it,
+          # pull GitHub's main into this repository and push again.
+          git push "$REMOTE" refs/heads/main:refs/heads/main
+          git push "$REMOTE" --tags

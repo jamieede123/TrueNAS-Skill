@@ -1,138 +1,140 @@
-# Snapshots & Replication
+# Snapshots, replication and cloud sync
 
-> **Note:** the legacy REST path `/zfs/snapshot` returns 404 on TrueNAS 25.x+. The JSON-RPC namespace also moved in 25.10 — use `pool.snapshot.*` instead of the older `zfs.snapshot.*`. The `zfs.snapshot.*` methods may still exist on some builds but READONLY_ADMIN keys can't reach them; new code should call `pool.snapshot.*` throughout.
+Use `pool.snapshot.*`. The older `zfs.snapshot.*` names are no longer part of the API.
 
 ## Listing
 
 ```bash
-# Snapshots of a single dataset (RECOMMENDED — see "Performance" below)
-node scripts/truenas.mjs --query pool.snapshot.query --filter dataset = tank/data --select name,used --limit 20
+node scripts/truenas.mjs --query pool.snapshot.query --filter dataset = tank/data --select name --limit 20
 
-# Recursive (dataset + children) — startswith filter
-node scripts/truenas.mjs pool.snapshot.query \
-  '[[["dataset","^","tank/data"]],{"select":["name","creation","used"],"limit":50}]'
+# With size and creation time
+node scripts/truenas.mjs pool.snapshot.query '[[["dataset", "=", "tank/data"]], {"select": ["name", "properties"], "extra": {"properties": ["used", "creation"]}, "limit": 20}]'
 
-# Just the count — fast, no row data transferred
+# A dataset and everything below it
+node scripts/truenas.mjs --query pool.snapshot.query --filter dataset ^ tank/data --select name --limit 50
+
 node scripts/truenas.mjs --query pool.snapshot.query --count
 ```
 
-### Performance — always scope or limit
+Snapshots are an exception to the usual `--select`: only whole fields work, such as `name`, `dataset`, `createtxg`, `properties` and `holds`. TrueNAS leaves out anything else, such as `properties.used.parsed`, without an error. Read `properties.used.parsed` (bytes) and `properties.creation.rawvalue` (Unix seconds) from the result.
 
-On a box with thousands of snapshots, an unscoped `pool.snapshot.query` can take **>60s** (the default per-call timeout) and either time out or rate-limit you. Counts are cheap — row queries are not.
-
-| What | What it actually does |
-|---|---|
-| `--query pool.snapshot.query --count` | Cheap. Returns an integer. |
-| `--filter dataset = X --limit N` | Cheap when N is small. |
-| `--query pool.snapshot.query` (no filter, no limit) | Returns every snapshot. Hits timeout on busy boxes. |
-
-If you really need the full list, bump the timeout via `TRUENAS_TIMEOUT_MS=300000` and accept the wait — or page with `--offset`/`--limit`.
+Always use a filter or a limit. A NAS can hold tens of thousands of snapshots, and listing all of them can take longer than the 60 second limit. Counting is cheap. If the full list is really needed, page with `--limit` and `--offset`, or raise `TRUENAS_TIMEOUT_MS`.
 
 ## Creating
 
 ```bash
-# Single dataset
-node scripts/truenas.mjs pool.snapshot.create \
-  '[{"dataset":"tank/data","name":"manual-2026-05-27"}]'
+node scripts/truenas.mjs pool.snapshot.create '[{"dataset": "tank/data", "name": "manual-2027-01-31"}]'
 
-# Recursive (include children)
-node scripts/truenas.mjs pool.snapshot.create \
-  '[{"dataset":"tank","name":"pre-upgrade","recursive":true}]'
+# Include child datasets
+node scripts/truenas.mjs pool.snapshot.create '[{"dataset": "tank", "name": "pre-upgrade", "recursive": true}]'
 
-# With auto-naming via naming schema
-node scripts/truenas.mjs pool.snapshot.create \
-  '[{"dataset":"tank/data","naming_schema":"auto-%Y-%m-%d_%H-%M"}]'
+# Let TrueNAS build the name from the time
+node scripts/truenas.mjs pool.snapshot.create '[{"dataset": "tank/data", "naming_schema": "manual-%Y-%m-%d_%H-%M"}]'
 ```
 
-## Rollback / Clone / Hold
+## Restore, clone, hold, delete
+
+To get a few files back, clone the snapshot and copy them out. That changes nothing in the original dataset.
 
 ```bash
-# Rollback — DESTRUCTIVE, discards all changes & later snapshots
-node scripts/truenas.mjs pool.snapshot.rollback \
-  '["tank/data@snap-2026-05-27",{"force":true}]'
+node scripts/truenas.mjs pool.snapshot.clone '[{"snapshot": "tank/data@manual-2027-01-31", "dataset_dst": "tank/data-restore"}]'
 
-# Clone a snapshot into a new writable dataset
-node scripts/truenas.mjs pool.snapshot.clone \
-  '[{"snapshot":"tank/data@snap-2026-05-27","dataset_dst":"tank/data-restore"}]'
+# Roll the whole dataset back. Everything written since the snapshot is lost.
+node scripts/truenas.mjs pool.snapshot.rollback '["tank/data@manual-2027-01-31"]'
 
-# Hold (prevent deletion)
-node scripts/truenas.mjs pool.snapshot.hold '["tank/data@important"]'
-node scripts/truenas.mjs pool.snapshot.release '["tank/data@important"]'
+# Protect a snapshot from deletion, and undo that
+node scripts/truenas.mjs pool.snapshot.hold '["tank/data@manual-2027-01-31"]'
+node scripts/truenas.mjs pool.snapshot.release '["tank/data@manual-2027-01-31"]'
 
-# Delete (confirm with user first)
-node scripts/truenas.mjs pool.snapshot.delete '["tank/data@snap-2026-05-27"]'
+node scripts/truenas.mjs pool.snapshot.delete '["tank/data@manual-2027-01-31"]'
 ```
 
-## Scheduled snapshot tasks
+A plain rollback only works to the newest snapshot. `"recursive": true` also destroys every newer snapshot, so name them to the user before using it.
+
+### Deleting several
+
+List the candidates first, with their size, creation time and holds:
 
 ```bash
-# All scheduled snapshot policies
+node scripts/truenas.mjs pool.snapshot.query '[[["dataset", "=", "tank/data"]], {"select": ["name", "properties", "holds"], "extra": {"holds": true, "properties": ["used", "creation"]}, "limit": 200}]'
+```
+
+Judge age by the creation time, not by the name. "Old snapshots" does not include ones that someone named by hand: list those separately and ask. Then put the deletions in one batch, which has one plan and one code:
+
+```bash
+echo '[
+  {"method": "pool.snapshot.delete", "params": ["tank/data@auto-2026-11-23_00-00"]},
+  {"method": "pool.snapshot.delete", "params": ["tank/data@auto-2026-11-24_00-00"]}
+]' | node scripts/truenas.mjs --batch -
+```
+
+The plan shows only names, so give the user the sizes and dates yourself. The space gained is often more than the sizes added up, because snapshots share data. A snapshot that replication still needs cannot be replaced: keep the newest one that reached the other side. TrueNAS refuses to delete a snapshot that has a hold or a clone. Leave those alone unless the user decides otherwise. Do not add `"recursive": true` to get past that: it also deletes the same snapshot of every child dataset, and on TrueNAS 27 it removes holds and destroys clones with everything in them. On 27 the `holds` field only shows holds made by TrueNAS itself, so an empty one does not prove that there are none.
+
+## Scheduled snapshots
+
+```bash
 node scripts/truenas.mjs --query pool.snapshottask.query \
-  --select id,dataset,naming_schema,schedule,lifetime_value,lifetime_unit,enabled
+  --select id,dataset,naming_schema,schedule,lifetime_value,lifetime_unit,enabled,state
 
-# Create a snapshot task: hourly, keep 14 days, recursive
+# Every hour, kept for 14 days
 node scripts/truenas.mjs pool.snapshottask.create '[{
   "dataset": "tank/data",
   "recursive": true,
   "lifetime_value": 14,
   "lifetime_unit": "DAY",
   "naming_schema": "auto-%Y-%m-%d_%H-%M",
-  "schedule": {"hour": "*", "minute": "0"},
+  "schedule": {"minute": "0", "hour": "*"},
   "enabled": true
 }]'
 
-# Run a task now
-node scripts/truenas.mjs --job pool.snapshottask.run '[TASK_ID]'
-
-# Disable / enable
-node scripts/truenas.mjs pool.snapshottask.update '[TASK_ID,{"enabled":false}]'
+node scripts/truenas.mjs pool.snapshottask.run '[TASK_ID]'
+node scripts/truenas.mjs pool.snapshottask.update '[TASK_ID, {"enabled": false}]'
 ```
 
 ## Replication
 
 ```bash
-# All replication tasks
-node scripts/truenas.mjs --query replication.query \
-  --select id,name,direction,state,enabled
+node scripts/truenas.mjs --query replication.query --select id,name,direction,enabled,state.state,state.error
+node scripts/truenas.mjs --query keychaincredential.query --filter type = SSH_CREDENTIALS --select id,name
 
-# State per task (running, success, error)
-node scripts/truenas.mjs --query replication.query --select name,state.state,state.error
+# Can take hours. Stop waiting after 90 seconds: the job carries on, and --job-status follows it.
+node scripts/truenas.mjs --job replication.run '[REPLICATION_ID]' --job-timeout 90
 
-# Run a task now
-node scripts/truenas.mjs --job replication.run '[REPL_ID]'
-
-# Pause / resume
-node scripts/truenas.mjs replication.update '[REPL_ID,{"enabled":false}]'
-
-# SSH credentials for pull/push targets
-node scripts/truenas.mjs --query keychaincredential.query --filter type = SSH_CREDENTIALS
+node scripts/truenas.mjs replication.update '[REPLICATION_ID, {"enabled": false}]'
 ```
 
-## Replication task config (example)
-
-Push tank/data hourly to a remote TrueNAS over SSH+netcat:
+Push `tank/data` to another TrueNAS each time a snapshot task runs:
 
 ```bash
 node scripts/truenas.mjs replication.create '[{
-  "name": "tank-data -> backup-nas",
+  "name": "tank-data to backup-nas",
   "direction": "PUSH",
-  "transport": "SSH+NETCAT",
-  "ssh_credentials": SSH_CRED_ID,
+  "transport": "SSH",
+  "ssh_credentials": SSH_CREDENTIAL_ID,
   "source_datasets": ["tank/data"],
-  "target_dataset": "tank/backup/from-prod",
+  "target_dataset": "tank/backup/tank-data",
   "recursive": true,
+  "periodic_snapshot_tasks": [SNAPSHOT_TASK_ID],
   "auto": true,
-  "schedule": {"hour":"*","minute":"0"},
   "retention_policy": "CUSTOM",
-  "lifetime_value": 30, "lifetime_unit": "DAY",
-  "enabled": true
+  "lifetime_value": 30,
+  "lifetime_unit": "DAY"
 }]'
 ```
 
-## Cloud sync (S3/B2/etc.)
+- A push needs `periodic_snapshot_tasks`, `also_include_naming_schema` or `name_regex`, so that it knows which snapshots to send. A pull needs `naming_schema` or `name_regex`.
+- With `"auto": true`, a push runs after its snapshot task or on a `schedule`. A pull always needs a `schedule`.
+- Snapshots on the target that are not on the source can be destroyed. Check what is in `target_dataset` first.
+
+## Cloud sync
 
 ```bash
-node scripts/truenas.mjs --query cloudsync.query --select id,description,path,direction,enabled
-node scripts/truenas.mjs --job cloudsync.sync '[TASK_ID]'   # run now
-node scripts/truenas.mjs --query cloudsync.credentials --select id,name,provider
+node scripts/truenas.mjs --query cloudsync.query --select id,description,path,direction,transfer_mode,enabled,job.state
+node scripts/truenas.mjs --query cloudsync.credentials.query --select id,name
+
+# Try it without changing anything, then run it
+node scripts/truenas.mjs --job cloudsync.sync '[TASK_ID, {"dry_run": true}]' --job-timeout 90
+node scripts/truenas.mjs --job cloudsync.sync '[TASK_ID]' --job-timeout 90
 ```
+
+`transfer_mode` `SYNC` deletes files at the destination that are not at the source, and `MOVE` deletes them from the source.
