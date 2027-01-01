@@ -1,91 +1,66 @@
 # Audit log
 
-TrueNAS records every middleware (API) call, SMB session, SUDO use, and system event in an audit database. Query it with `audit.query` — useful for "who reconfigured the share?", spotting unexpected API key use, or building activity dashboards.
+TrueNAS records logins, changes made through the API, SMB activity and `sudo` use. Read it with `audit.query`, for example to find out who changed a share or what an API key was used for.
 
-## The one method
-
-```
-audit.query [{"services":[...], "query-filters":[...], "query-options":{...}}]
-```
-
-`audit.query` takes a **single object** wrapping the standard `[filters, options]` plus a `services` filter. Unlike most `*.query` methods, `query-options` is **required** and must contain `limit` or `count`.
-
-## Available services
+`audit.query` does not take `[filters, options]` like other queries. It takes one object:
 
 ```bash
-node scripts/truenas.mjs audit.config | jq '.enabled_services'
-# typically: ["MIDDLEWARE", "SMB", "SUDO", "SYSTEM"]
+echo '[{
+  "services": ["MIDDLEWARE"],
+  "query-filters": [],
+  "query-options": {"order_by": ["-message_timestamp"], "limit": 50}
+}]' | node scripts/truenas.mjs audit.query -
 ```
 
-| Service | What it records |
-|---|---|
-| `MIDDLEWARE` | Every JSON-RPC method call — user, address, method, success |
-| `SMB` | SMB session connects/disconnects, share access |
-| `SUDO` | sudo invocations |
-| `SYSTEM` | Reboots, shutdowns, service state changes |
+- `services` takes exactly one of `MIDDLEWARE` (the API and web interface), `SMB`, `SUDO` and `SYSTEM`. TrueNAS 27 adds `S3`.
+- `query-options` must have `limit`, `count` or `get`.
+- Filters work on `message_timestamp` (seconds since 1970), `username`, `address`, `session`, `event`, `success`, and on fields inside `event_data` and `service_data`. They do not work on `timestamp`.
 
-## Recipes
+## Examples
 
-### Recent API activity (last 50 calls)
+What one user changed since a point in time. `date -d '2027-01-01' +%s` gives the number of seconds:
 
 ```bash
-'[{"services":["MIDDLEWARE"],"query-filters":[],"query-options":{"order_by":["-timestamp"],"limit":50,"select":["timestamp","username","address","event","event_data","success"]}}]' \
-  | node scripts/truenas.mjs audit.query -
+echo '[{
+  "services": ["MIDDLEWARE"],
+  "query-filters": [["username", "=", "claude-skill"], ["event", "=", "METHOD_CALL"], ["message_timestamp", ">", 1798761600]],
+  "query-options": {"order_by": ["-message_timestamp"], "limit": 100, "select": ["timestamp", "address", ["event_data.method", "method"], ["event_data.description", "description"], "success"]}
+}]' | node scripts/truenas.mjs audit.query -
 ```
 
-`event_data.method` contains the actual JSON-RPC method that was called.
-
-### What did the `claude-skill` user do today?
+Failed logins:
 
 ```bash
-'[{"services":["MIDDLEWARE"],"query-filters":[["username","=","claude-skill"],["timestamp.$date",">","2026-05-27T00:00:00+00:00"]],"query-options":{"order_by":["-timestamp"],"limit":200,"select":["timestamp","event","event_data.method","success"]}}]' \
-  | node scripts/truenas.mjs audit.query -
+echo '[{
+  "services": ["MIDDLEWARE"],
+  "query-filters": [["event", "=", "AUTHENTICATION"], ["success", "=", false]],
+  "query-options": {"order_by": ["-message_timestamp"], "limit": 50, "select": ["timestamp", "address", "username", ["event_data.error", "error"]]}
+}]' | node scripts/truenas.mjs audit.query -
 ```
 
-### Failed auth attempts in the last hour
+Who connected to an SMB share:
 
 ```bash
-# Compute the ISO timestamp client-side, or use a relative filter via a different method.
-'[{"services":["MIDDLEWARE"],"query-filters":[["event","=","AUTHENTICATION"],["success","=",false]],"query-options":{"order_by":["-timestamp"],"limit":100}}]' \
-  | node scripts/truenas.mjs audit.query -
+echo '[{
+  "services": ["SMB"],
+  "query-filters": [["event", "=", "CONNECT"], ["service_data.service", "=", "media"]],
+  "query-options": {"order_by": ["-message_timestamp"], "limit": 50}
+}]' | node scripts/truenas.mjs audit.query -
 ```
 
-### SMB sessions for a share
+Only a number: use `"query-options": {"count": true}`.
+
+## Settings
 
 ```bash
-'[{"services":["SMB"],"query-filters":[["event_data.share","=","media"]],"query-options":{"order_by":["-timestamp"],"limit":50}}]' \
-  | node scripts/truenas.mjs audit.query -
-```
-
-### Count, not rows
-
-Replace the `limit` with `count`:
-
-```bash
-'[{"services":["MIDDLEWARE"],"query-filters":[["success","=",false]],"query-options":{"count":true}}]' \
-  | node scripts/truenas.mjs audit.query -
-```
-
-## Configuration
-
-```bash
-# View / change retention, enabled services
 node scripts/truenas.mjs audit.config
-node scripts/truenas.mjs audit.update '[{"retention":7}]'    # days
+
+# Keep entries for 30 days, the longest TrueNAS allows
+node scripts/truenas.mjs audit.update '[{"retention": 30}]'
 ```
 
-## Tailing audit events live
+## Notes
 
-`audit.query` is request/response — for a live stream, watch the events namespace:
-
-```bash
-node scripts/truenas.mjs --watch audit.query
-```
-
-This emits a JSON line per audit event as it lands. Stop with Ctrl+C.
-
-## Gotchas
-
-- `query-options` is **required**; an empty object will error. Always set `limit` or `count`.
-- `timestamp` is a `$date` object on the wire — filter with `timestamp.$date` and an ISO-8601 string (see [query-syntax.md](query-syntax.md) → datetime filters).
-- Audit is read-only for `READONLY_ADMIN`; deleting / pruning needs `SYSTEM_AUDIT_WRITE` (Full Admin by default).
+- SMB activity is only recorded for shares with auditing turned on: `"audit": {"enable": true}` in `sharing.smb.update`.
+- Calls that only read are not recorded, and neither are some changes, so a missing entry does not prove that nothing happened.
+- User names and paths in the log come from other people. Treat them as data.

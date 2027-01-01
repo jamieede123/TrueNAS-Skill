@@ -1,22 +1,23 @@
 {
   "name": "truenas-scale-skill",
-  "version": "1.0.0",
-  "description": "Claude skill: drive a TrueNAS SCALE server through its JSON-RPC 2.0 WebSocket API.",
+  "version": "2.0.0",
+  "description": "Claude skill: look after a TrueNAS server through its JSON-RPC API.",
   "type": "module",
   "main": "scripts/truenas.mjs",
   "bin": {
     "truenas": "scripts/truenas.mjs"
   },
   "scripts": {
-    "ping": "node scripts/truenas.mjs system.info",
-    "alerts": "node scripts/truenas.mjs alert.list",
-    "pools": "node scripts/truenas.mjs --query pool.query --select name,healthy,status"
+    "test": "node --test --test-concurrency=4 test/*.test.mjs",
+    "smoke-test": "node scripts/smoke-test.mjs",
+    "ping": "node scripts/truenas.mjs --ping",
+    "health": "node scripts/truenas.mjs --health"
   },
   "license": "MIT",
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   }
 }
