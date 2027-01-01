@@ -1,149 +1,134 @@
 # TrueNAS Apps
 
-TrueNAS Apps are Docker-Compose-based containerised services managed by middleware. Each app's config is generated from a YAML schema (`questions.yaml`) in a catalog train.
+Apps are Docker Compose projects that TrueNAS manages from a catalog. Use `app.*` rather than Docker itself, so that TrueNAS knows about every change.
 
-## Listing / inspecting
+## Listing
 
 ```bash
-# All installed apps
-node scripts/truenas.mjs --query app.query \
-  --select name,state,version,upgrade_available,human_version
-
-# Just running
-node scripts/truenas.mjs --query app.query --filter state = RUNNING --select name
-
-# Apps with available updates
+node scripts/truenas.mjs --query app.query --select name,state,human_version,upgrade_available
 node scripts/truenas.mjs --query app.query --filter upgrade_available = true --select name,version,latest_version
 
-# Full app details (config, env, ports, mounts)
+# One app in full: containers, ports, volumes
 node scripts/truenas.mjs --query app.query --filter name = plex --get
+
+# The settings the app was installed with
+node scripts/truenas.mjs app.config '["plex"]'
 ```
 
-## Catalog (the marketplace)
+## Catalog
 
 ```bash
-# What catalogs/trains are configured
-node scripts/truenas.mjs catalog.config
-
-# Sync the catalog
-node scripts/truenas.mjs --job catalog.sync
-
-# List configured catalogs/trains
 node scripts/truenas.mjs catalog.trains
+node scripts/truenas.mjs --query app.available --filter train = stable --select name,title,description --order-by name
 
-# Browse available apps in a train
-node scripts/truenas.mjs --query app.available \
-  --filter train = stable --select name,title,description --order-by name
+# Versions of one app, and every setting it accepts with its defaults
+node scripts/truenas.mjs catalog.get_app_details '["plex", {"train": "stable"}]'
 
-# Get the install schema for an app — tells you every config knob and its defaults
-node scripts/truenas.mjs app.schema '["plex"]'
+node scripts/truenas.mjs --job catalog.sync
 ```
 
-## Install / upgrade / lifecycle
+`catalog.get_app_details` returns `versions.<version>.schema.questions`. Read it before writing `values`, because each app has its own setting names. The output is long, so save it to a file and search that.
 
-The minimal install: pick a train + app name, accept defaults.
+## Install
+
+1. Create the datasets and give them to the `apps` user (uid and gid 568).
+2. Read the app's settings with `catalog.get_app_details`.
+3. Install, and read back `app.query`.
 
 ```bash
-# Install with defaults — see app.schema first to know what knobs exist
-node scripts/truenas.mjs --job app.create '[{
-  "app_name": "my-plex",
-  "catalog_app": "plex",
-  "train": "stable",
-  "version": "latest",
-  "values": {}
+node scripts/truenas.mjs pool.dataset.create '[{"name": "tank/apps/plex/config", "create_ancestors": true, "share_type": "APPS"}]'
+node scripts/truenas.mjs --job filesystem.setperm '[{
+  "path": "/mnt/tank/apps/plex",
+  "uid": 568, "gid": 568, "mode": "770",
+  "options": {"recursive": true}
 }]'
 
-# Install with custom values (storage mounts, ports, env)
+# The names inside "values" are an example. Take the real ones from catalog.get_app_details.
 node scripts/truenas.mjs --job app.create '[{
   "app_name": "my-plex",
   "catalog_app": "plex",
   "train": "stable",
   "version": "latest",
   "values": {
-    "network": {"web_port": {"bind_mode": "PUBLISHED", "port_number": 32400}},
+    "TZ": "Europe/London",
+    "network": {"web_port": {"bind_mode": "published", "port_number": 32400}},
     "storage": {
-      "config": {"type": "host_path", "host_path_config": {"path": "/mnt/tank/apps/plex/config"}},
-      "media":  {"type": "host_path", "host_path_config": {"path": "/mnt/tank/media"}}
-    },
-    "TZ": "Europe/London"
+      "config": {"type": "host_path", "host_path_config": {"path": "/mnt/tank/apps/plex/config"}}
+    }
   }
+}]' --job-timeout 300
+
+# Your own Compose file instead of a catalog app
+node scripts/truenas.mjs --job app.create '[{
+  "app_name": "whoami",
+  "custom_app": true,
+  "custom_compose_config": {"services": {"whoami": {"image": "traefik/whoami", "ports": ["8088:80"]}}}
 }]'
+```
 
-# Upgrade
-node scripts/truenas.mjs --job app.upgrade '["my-plex"]'
+For a folder that several apps share, add the `apps` group to the existing ACL instead of replacing it. See [storage.md](storage.md#permissions-and-acls).
 
-# Upgrade to a specific version
-node scripts/truenas.mjs --job app.upgrade '["my-plex",{"app_version":"1.40.5"}]'
+## Upgrade and roll back
 
-# Roll back to a prior version
-node scripts/truenas.mjs --job app.rollback '["my-plex",{"app_version":"1.40.4"}]'
+```bash
+# What the upgrade would change
+node scripts/truenas.mjs app.upgrade_summary '["my-plex"]'
 
-# Stop / start / restart
+node scripts/truenas.mjs --job app.upgrade '["my-plex"]' --job-timeout 300
+node scripts/truenas.mjs --job app.upgrade '["my-plex", {"app_version": "1.2.3", "snapshot_hostpaths": true}]'
+
+node scripts/truenas.mjs app.rollback_versions '["my-plex"]'
+node scripts/truenas.mjs --job app.rollback '["my-plex", {"app_version": "1.2.2"}]'
+```
+
+`app_version` is the catalog version from `app.query`, not the version of the software inside. `snapshot_hostpaths` also takes a snapshot of the app's host folders, so their contents can be restored if the upgrade damages them. A rollback does not undo changes in host folders by itself. To upgrade several apps, use one `--batch` with a job for each, and check each app's `state` afterwards.
+
+## Start, stop, change, delete
+
+```bash
 node scripts/truenas.mjs --job app.stop '["my-plex"]'
 node scripts/truenas.mjs --job app.start '["my-plex"]'
 node scripts/truenas.mjs --job app.redeploy '["my-plex"]'
 
-# Update config (change env, storage, ports) — same shape as create's values
-node scripts/truenas.mjs --job app.update '["my-plex",{"values":{"TZ":"UTC"}}]'
+# Only the settings given here change
+node scripts/truenas.mjs --job app.update '["my-plex", {"values": {"TZ": "UTC"}}]'
 
-# DELETE — destructive, confirm first. remove_images keeps disk smaller.
-node scripts/truenas.mjs --job app.delete '["my-plex",{"remove_images":true,"remove_ix_volumes":false}]'
+# Keeps the app's own data. "remove_ix_volumes": true would delete it for good.
+node scripts/truenas.mjs --job app.delete '["my-plex", {"remove_images": true, "remove_ix_volumes": false}]'
 ```
 
-## Storage prep before install
-
-TrueNAS Apps run as the unprivileged `apps` user/group (uid 568). Create datasets first with correct perms:
+## Logs and containers
 
 ```bash
-# 1. Create dataset
-node scripts/truenas.mjs pool.dataset.create '[{"name":"tank/apps/plex"}]'
-node scripts/truenas.mjs pool.dataset.create '[{"name":"tank/apps/plex/config"}]'
+# Container ids, with their service names and states
+node scripts/truenas.mjs app.container_ids '["my-plex", {"alive_only": false}]'
 
-# 2. Set apps preset perms
-node scripts/truenas.mjs --job filesystem.setperm '[{
-  "path": "/mnt/tank/apps/plex",
-  "uid": 568, "gid": 568, "mode": "770",
-  "options": {"recursive": true, "stripacl": true}
-}]'
+# The last 200 lines, then new ones until stopped
+node scripts/truenas.mjs --watch app.container_log_follow '{"app_name": "my-plex", "container_id": "CONTAINER_ID", "tail_lines": 200}'
+
+# CPU, memory and network of every app
+node scripts/truenas.mjs --watch app.stats
 ```
 
-For shared media (e.g. `/mnt/tank/media` that Plex AND Sonarr need), keep the existing ACL and add the apps group with `MODIFY` — don't strip the ACL.
+`--watch` runs until it is stopped, so put a limit on it when you only want the recent lines: `timeout 10 node scripts/truenas.mjs --watch` and the rest as above. There is no method to run a command inside a container. The user can do that in the web interface, under Apps, in the container's shell.
 
-## Container internals
+## Global settings
 
 ```bash
-# Container info: image, status, network, IP, ports
-node scripts/truenas.mjs app.container_console_choices '["my-plex"]'
+node scripts/truenas.mjs docker.config
+node scripts/truenas.mjs docker.status
 
-# Logs (last N lines)
-node scripts/truenas.mjs --raw <<'JSON'
-{"jsonrpc":"2.0","method":"app.container_logs","id":1,
- "params":["my-plex","plex",{"limit":200}]}
-JSON
+# Choose the pool that holds the apps
+node scripts/truenas.mjs --job docker.update '[{"pool": "tank"}]'
 
-# Exec a command inside a container
-node scripts/truenas.mjs --raw <<'JSON'
-{"jsonrpc":"2.0","method":"app.container_console","id":1,
- "params":["my-plex","plex",{"command":["ls","/config"]}]}
-JSON
+# Address ranges for the apps' internal networks
+node scripts/truenas.mjs --job docker.update '[{"address_pools": [{"base": "172.17.0.0/12", "size": 24}]}]'
 ```
 
-## Global app settings
+Changing the pool does not move the apps unless `"migrate_applications": true` is given as well.
 
-```bash
-# Where apps are installed, pool used for ix-applications dataset
-node scripts/truenas.mjs app.config
+## Notes
 
-# Move the apps pool (one-time setup or migration)
-node scripts/truenas.mjs --job app.update_settings '[{"pool":"tank"}]'
-
-# IP addresses to bind apps to
-node scripts/truenas.mjs --job app.update_settings '[{"network":{"address_pool":[...]}}]'
-```
-
-## Common pitfalls
-
-- **`app.schema` lies about types in error messages.** The schema is authoritative for required fields and defaults — read it before writing `values`.
-- **Storage type matters.** `host_path` mounts a real path; `ix_volume` uses a managed dataset under `ix-applications`. Use `host_path` for anything you want to back up with snapshots.
-- **`remove_ix_volumes: true`** on delete wipes the app's managed data permanently. Default to `false` and clean up manually if needed.
-- **Apps are `ix-`-prefixed in Docker.** A container named `plex` appears as `ix-my-plex-plex` in `docker ps`. Use `app.*` methods, not raw Docker, to stay in sync with middleware state.
+- `host_path` storage is a folder you chose, so ordinary snapshots and backups cover it. `ix_volume` is a dataset that TrueNAS manages for the app.
+- Container names start with `ix-`, for example `ix-my-plex-plex-1`.
+- If an app stays in `DEPLOYING` or goes to `CRASHED`, read its container log before changing anything.

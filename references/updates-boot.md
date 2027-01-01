@@ -1,143 +1,108 @@
-# System updates & boot environments
+# Updates and boot environments
 
-TrueNAS updates create a **new boot environment** (BE) — a clone of the current boot dataset with the new OS files on top. If the upgrade goes bad, reboot into the previous BE to roll back. Apps and pool data are untouched by either operation.
+An update installs next to the running system, in a new boot environment. If it goes wrong, start the old one again. Your pools are not touched, so turn down any offer to run `pool.upgrade` until the new version has proved itself: older versions may not be able to open an upgraded pool.
 
-## Updates
-
-### Check what's available
+## Is there an update?
 
 ```bash
-# Current state: code (NORMAL / REBOOT_REQUIRED / etc), running version + train + profile,
-# and any new version that's available.
+# The running version, and a newer one if there is one
 node scripts/truenas.mjs update.status
 
-# Update config: which release profile we're on (GENERAL / MISSION_CRITICAL / DEVELOPER)
-# and whether the system auto-checks for updates.
-node scripts/truenas.mjs update.config
-
-# Available release profiles (with names + descriptions)
-node scripts/truenas.mjs update.profile_choices
-
-# Versions available on the current train, with release dates
+# All versions this NAS could move to, and the chosen profile
 node scripts/truenas.mjs update.available_versions
-
-# Switch release profile (and so train) — e.g. opt into the developer channel
-node scripts/truenas.mjs --job update.update '[{"profile": "DEVELOPER"}]'
+node scripts/truenas.mjs update.config
+node scripts/truenas.mjs update.profile_choices
 ```
 
-> **Method renames in 25.10:** the older `update.check_available`, `update.get_trains`, `update.get_current_train`, `update.get_pending` were merged into `update.status` + `update.config`. The skill targets 25.10+ — if you're on an older build, fall back to the old names.
-
-### Apply an update
+`update.update` does not install anything. It only changes settings, such as which profile (`GENERAL`, `MISSION_CRITICAL` and others) decides what is offered:
 
 ```bash
-# Download + apply in one shot. Returns a job; the box reboots automatically
-# when reboot:true. Use --job so the skill streams progress (download %, apply %).
-node scripts/truenas.mjs --job update.update '[{"reboot": false}]'
-
-# Reboot when you're ready
-node scripts/truenas.mjs --job system.reboot '["update"]'
-
-# Download only — apply on next call to update.run (without re-downloading)
-node scripts/truenas.mjs --job update.download
-node scripts/truenas.mjs --job update.run '[{"reboot": false}]'
+node scripts/truenas.mjs update.update '[{"autocheck": true}]'
 ```
 
-### Apply a manual update file
+## Before an update
 
-For air-gapped boxes or beta builds shipped as `.update` files:
+1. Run `--health`. Fix a degraded pool first.
+2. Save the configuration. The file holds every password on the NAS, so keep it somewhere safe.
+3. Check that no important job is running.
+4. Read the release notes in `update.status`, above all when the first part of the version changes. Going from 25.10 to 27 removes `virt.*`: containers have to be moved with `container.migrate`.
 
 ```bash
-# Upload the file via /_upload; the skill waits for the resulting job.
-# On 25.10+ the manual-update method is update.manual; older builds use update.file.
-node scripts/truenas.mjs --upload update.manual ./TrueNAS-SCALE-25.10.3.update
-# Then reboot when ready (see above)
+node scripts/truenas.mjs --health
+node scripts/truenas.mjs --download config.save ./truenas-config.tar '[{"secretseed": true}]'
+node scripts/truenas.mjs --query core.get_jobs --filter state = RUNNING --select id,method,progress.percent
 ```
+
+An account without the full admin role only sees jobs it started itself. In that case, ask the user to look at the jobs list in the web interface.
+
+## Install
+
+```bash
+# Optional: download first, and install later
+node scripts/truenas.mjs --job update.download --job-timeout 600
+
+# Install. Nothing changes until the reboot.
+node scripts/truenas.mjs --job update.run '[{"reboot": false}]' --job-timeout 600
+
+# When the user is ready
+node scripts/truenas.mjs --job system.reboot '["Update"]'
+```
+
+If the wait ends before the job does (exit 9), the update is still going on. Follow it with the `--job-status` command that is printed, and never start a second one. After the reboot, wait a few minutes, then check `--ping` and `--health`.
+
+### From a file
+
+For a NAS without internet. Only use a file from truenas.com, and compare its checksum.
+
+```bash
+node scripts/truenas.mjs --upload update.file ./TrueNAS-update.update '[{}]' --job-timeout 1800
+```
+
+`update.manual` does the same with a file that is already on the NAS, and takes its path there.
 
 ## Boot environments
 
-Each TrueNAS install + each upgrade keeps a BE you can roll back to.
-
 ```bash
-# List
-node scripts/truenas.mjs --query boot.environment.query \
-  --select id,active,activated,created,used,keep
+# "active" is running now, "activated" starts next time
+node scripts/truenas.mjs --query boot.environment.query --select id,active,activated,created,used,keep
 
-# 'active' = running now; 'activated' = set to boot next reboot
+# A copy of the running system, before risky changes
+node scripts/truenas.mjs boot.environment.clone '[{"id": "25.10.4", "target": "before-changes"}]'
+
+# Start this one after the next reboot. Settings go back to what they were in it.
+node scripts/truenas.mjs boot.environment.activate '[{"id": "before-changes"}]'
+
+# Protect it from being cleaned up by updates
+node scripts/truenas.mjs boot.environment.keep '[{"id": "before-changes", "value": true}]'
+
+# Delete it for good
+node scripts/truenas.mjs boot.environment.destroy '[{"id": "before-changes"}]'
 ```
 
-### Activate (switch which BE boots next)
+Keep at least one older environment that is known to work.
+
+## Boot disks
 
 ```bash
-node scripts/truenas.mjs boot.environment.activate '["BE_NAME"]'
-# Reboot to apply
-node scripts/truenas.mjs --job system.reboot '["activate boot env"]'
-```
-
-### Clone (snapshot current BE before risky changes)
-
-```bash
-node scripts/truenas.mjs boot.environment.create '[{"name": "pre-upgrade-2026-05-27"}]'
-```
-
-### Keep / unkeep
-
-`keep=true` protects a BE from auto-pruning during updates.
-
-```bash
-node scripts/truenas.mjs boot.environment.keep '["BE_NAME", true]'
-```
-
-### Delete
-
-```bash
-# DESTRUCTIVE — confirm with user first
-node scripts/truenas.mjs boot.environment.delete '["BE_NAME"]'
-```
-
-## Boot pool & disks
-
-```bash
-# Health of the boot pool itself (separate from data pools)
 node scripts/truenas.mjs boot.get_state
-
-# Disks in the boot pool
 node scripts/truenas.mjs boot.get_disks
 
-# Attach a second disk to mirror the boot pool
-node scripts/truenas.mjs --job boot.attach '["sda3", {"expand": false}]'
+# Mirror the boot pool onto a second disk. This erases that disk.
+node scripts/truenas.mjs --job boot.attach '["sdb", {"expand": false}]'
 
-# Replace a failed boot disk
-node scripts/truenas.mjs --job boot.replace '["OLD_DEV", "NEW_DEV"]'
+# Replace a failed one. The label comes from boot.get_state. This erases the new disk.
+node scripts/truenas.mjs --job boot.replace '["OLD_LABEL", "sdb"]'
 ```
 
-## Reboot / shutdown
+Check the disk's serial number with `disk.query` first, because names such as `sdb` can change after a reboot.
+
+## Save and restore the configuration
 
 ```bash
-# Reboot with a reason (logged)
-node scripts/truenas.mjs --job system.reboot '["scheduled maintenance"]'
+node scripts/truenas.mjs --download config.save ./truenas-config.tar '[{"secretseed": true}]'
 
-# Shutdown — DESTRUCTIVE: TrueNAS halts; you need physical/IPMI to bring it back
-node scripts/truenas.mjs --job system.shutdown '["scheduled maintenance"]'
+# Replaces every setting on the NAS, then reboots it
+node scripts/truenas.mjs --upload config.upload ./truenas-config.tar
 ```
 
-## Pre-upgrade checklist
-
-A reasonable script before applying an update:
-
-```bash
-# Pools healthy?
-node scripts/truenas.mjs --query pool.query --filter healthy = false --count
-# Active alerts at WARNING or above?
-node scripts/truenas.mjs alert.list | jq '[.[] | select(.level | test("WARNING|ERROR|CRITICAL"))] | length'
-# Replication tasks idle?
-node scripts/truenas.mjs --query replication.query --filter state.state = "RUNNING" --count
-# Snapshot the boot environment with a memorable name
-node scripts/truenas.mjs boot.environment.create '[{"name": "pre-25.10.3"}]'
-```
-
-## Gotchas
-
-- `update.update` with `reboot:false` stages the new BE but does NOT switch to it until the next boot. You must reboot to land on the new version.
-- Boot environments live on the boot pool (typically a small SSD); they're cheap (ZFS clones) but the pool can run out if you keep dozens.
-- `system.reboot` returns a job that "succeeds" the moment the reboot command is issued — the websocket then dies. Don't expect a clean return; reconnect after the box comes back up.
-- `--upload update.manual` uses `/_upload` — an HTTP POST, not WebSocket. The skill handles auth automatically via `Authorization: Bearer <api_key>`.
+Without `"secretseed": true` the file is smaller and holds no readable passwords, but a restore on new hardware then loses them.

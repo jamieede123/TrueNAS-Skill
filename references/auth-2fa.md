@@ -1,111 +1,83 @@
-# Authentication & 2FA
+# Logging in, API keys and two-factor
 
-The skill authenticates via `auth.login_ex` with `mechanism: "API_KEY_PLAIN"`. Most users don't need to touch this file — the API key just works. Read on if:
+The client logs in by itself. Read this when a login fails, when a key has to be replaced, or when the user has two-factor login.
 
-- the user has 2FA / TOTP enabled (skill needs `TRUENAS_OTP`)
-- you're scripting API key rotation
-- you want to inspect the active session or sign out other sessions
+## How the login works
 
-## 2FA / TOTP for the skill user
+- TrueNAS 27 and later: the client proves that it has the key without sending it (SCRAM), and ties the login to the NAS's certificate.
+- TrueNAS 25.10: the key itself is sent, inside the encrypted connection.
 
-If the user that owns `TRUENAS_API_KEY` has TOTP enabled, `auth.login_ex` returns `response_type: "OTP_REQUIRED"`, and the client must immediately call `auth.login_ex` again with `mechanism: "OTP_TOKEN"` and a fresh code.
+`--ping` shows the user, the user's roles and the API version.
 
-The skill handles this automatically — provide the code:
+## When a login fails
+
+| Message | What to do |
+|---|---|
+| login was rejected | `TRUENAS_USERNAME` must be the user that owns the key. The key may also be deleted or revoked: look under API keys in the web interface |
+| the key has expired | Make a new key |
+| needs a one-time code | See two-factor below |
+| standby controller (exit 6) | Point `TRUENAS_URL` at the active controller or the shared address |
+| certificate does not match | The NAS has a new certificate, or something is intercepting the connection. Ask the user which, before changing `TRUENAS_TLS_FINGERPRINT` |
+| login was rejected, and the NAS is behind a reverse proxy | Connect to the NAS directly, or set `TRUENAS_CHANNEL_BINDING=0` |
+| rate limited (exit 8) | TrueNAS allows 20 logins a minute. Wait a minute, and use `--batch` |
+
+Do not repeat a failed login in a loop.
+
+## Two-factor
+
+A one-time code is only asked for if the user who owns the key has two-factor turned on and TrueNAS requires it for this login. Give a fresh code for that one command:
 
 ```bash
-TRUENAS_OTP=123456 node scripts/truenas.mjs system.info
+TRUENAS_OTP=123456 node scripts/truenas.mjs --ping
 ```
 
-Or pin it in `.env` only if you understand the risk (TOTP codes are time-limited; pinning a code is pointless, pin nothing). The skill prefers env, so a one-off run with `TRUENAS_OTP=...` works for scripts that fetch the code from a vault each invocation.
-
-**Recommended:** for unattended use (cron, monitoring, this skill in an agent loop) don't enable TOTP on the skill's API-only user. Keep TOTP on `truenas_admin` instead. The skill's user has no shell, no SMB, no SSH — there's no second factor to protect; the API key *is* the only factor.
-
-### Toggle 2FA programmatically
+A code works for about 30 seconds, so never store one in `.env`.
 
 ```bash
-# Global config — must be enabled before per-user TOTP works
 node scripts/truenas.mjs auth.twofactor.config
-node scripts/truenas.mjs auth.twofactor.update '[{"enabled": true, "window": 0}]'
+node scripts/truenas.mjs auth.twofactor.update '[{"enabled": true, "window": 1}]'
 
-# Per-user secret
-node scripts/truenas.mjs user.renew_2fa_secret '["claude-skill",{"interval":30,"otp_digits":6}]'
-
-# Get provisioning URI to import into authenticator app
-node scripts/truenas.mjs user.provisioning_uri '["claude-skill"]'
+# Gives the user a new secret, and the old one stops working at once
+node scripts/truenas.mjs user.renew_2fa_secret '["alice", {"otp_digits": 6, "interval": 30}]'
 ```
 
-## API key management
+Turning two-factor on can lock out users who have not set it up. The web interface shows the QR code, so it is the better place to do this.
+
+## API keys
+
+A key belongs to one user and can do what that user can do. There are no separate permissions for a key.
 
 ```bash
-# List
-node scripts/truenas.mjs --query api_key.query --select id,name,username,expires_at,created_at
+node scripts/truenas.mjs --query api_key.query --select id,name,username,created_at,expires_at,revoked,revoked_reason
+```
 
-# Create — mint a key tied to a specific user
+The secret of a new key is shown once, by whichever tool makes it. Making keys in the web interface keeps it out of the conversation. If the user still wants it done here:
+
+```bash
+# expires_at is milliseconds since 1970: date -d '+90 days' +%s%3N
 node scripts/truenas.mjs api_key.create '[{
-  "name": "claude-skill-rotated",
+  "name": "claude-skill-2",
   "username": "claude-skill",
-  "expires_at": {"$date": 1764547200000}
+  "expires_at": {"$date": 1806537600000}
 }]'
-# -> {"id":N, "key":"N-xxxxxxxx..."}   # key is shown ONCE
 
-# Reset (rotate) a key — keeps the id, changes the secret
+# Give an existing key a new secret. The old one stops working at once.
 node scripts/truenas.mjs api_key.update '[KEY_ID, {"reset": true}]'
 
-# Revoke
 node scripts/truenas.mjs api_key.delete '[KEY_ID]'
 ```
 
-`expires_at` uses the `{"$date": <ms-since-epoch>}` wire format. Compute in your shell:
+To replace the key this skill uses: make the new key, put it in `.env`, check with `--ping`, and only then delete the old one.
+
+TrueNAS revokes a key that it receives over plain HTTP. This client refuses `http://` and `ws://` for that reason.
+
+## Sessions
 
 ```bash
-# Bash: 90 days from now
-date -d '+90 days' +%s%3N    # e.g. 1772083200000
-
-# PowerShell: 90 days from now
-[DateTimeOffset]::UtcNow.AddDays(90).ToUnixTimeMilliseconds()
-```
-
-## Inspecting the current session
-
-```bash
-# Who am I (and what roles do I have)?
 node scripts/truenas.mjs auth.me
+node scripts/truenas.mjs --query auth.sessions --select id,current,origin,credentials,created_at
+node scripts/truenas.mjs auth.terminate_session '["SESSION_ID"]'
 
-# Or save a round-trip — the skill's --ping already reports this:
-node scripts/truenas.mjs --ping
-
-# All active sessions (web UI + API + WebSocket)
-node scripts/truenas.mjs --query auth.sessions
-```
-
-## Sign out / terminate sessions
-
-```bash
-# This session
-node scripts/truenas.mjs auth.logout
-
-# Kill another session by id (needs ACCOUNT_WRITE)
-node scripts/truenas.mjs auth.terminate_session '["SESSION_UUID"]'
-
-# Kill ALL other sessions of the current user
+# Logs everyone else out, including the user's own browser
 node scripts/truenas.mjs auth.terminate_other_sessions
 ```
-
-## Auth response types — what the client handles
-
-When the client logs in, the spec defines these `response_type` values. The skill's `login()` handles all of them and emits an actionable error if it can't proceed.
-
-| `response_type` | Skill behavior |
-|---|---|
-| `SUCCESS` | Stash `user_info` (returned via `login_options: {user_info: true}`) and proceed. |
-| `OTP_REQUIRED` | Read `TRUENAS_OTP`, submit second `auth.login_ex` call with `OTP_TOKEN`. Errors with a hint if `TRUENAS_OTP` is unset. |
-| `AUTH_ERR` | Throws "authentication failed — check TRUENAS_USERNAME matches the key owner, or the key hasn't been revoked." |
-| `EXPIRED` | Throws "credential expired — mint a new API key." |
-| `REDIRECT` | Throws "server requested redirect (HA failover) — update TRUENAS_URL to point at: \<target\>" and exits with code 6. |
-
-## Gotchas
-
-- API keys minted on TrueNAS 25.04+ are **tied to a user**. The username in `.env` must match the key's owner — there's no global "API key" identity any more.
-- HTTP (not HTTPS) usage **auto-revokes** the API key. The skill defaults to `wss://`; don't override to plain `ws://`.
-- TOTP codes from `TRUENAS_OTP` have a ~30s window — there is no way to pin one ahead of time and re-use it. For unattended runs, don't enable TOTP on the skill user.
-- `auth.terminate_other_sessions` will not log you out of the WebSocket you're currently using — it specifically excludes self. Run from a separate session if you need to revoke everything including this one.

@@ -1,283 +1,164 @@
-# truenas-scale skill — advanced guide
+# Advanced guide
 
-The README has everything you need to get going. This document is for the *why* behind those defaults, and for anything you'll reach for once you outgrow them.
-
-## Contents
-
-- [Why WebSocket-only](#why-websocket-only)
-- [Least-privilege user setup](#least-privilege-user-setup)
-  - [UI walkthrough](#ui-walkthrough)
-  - [Verifying the scope](#verifying-the-scope)
-  - [Custom roles](#custom-roles)
-  - [Scripted provisioning over the API](#scripted-provisioning-over-the-api)
-- [Hardening](#hardening)
-- [CLI reference](#cli-reference)
-- [2FA / TOTP](#2fa--totp)
-- [Auth error messages](#auth-error-messages)
-- [PowerShell JSON quoting](#powershell-json-quoting)
-- [Library usage](#library-usage)
+- [Choosing what the key may do](#choosing-what-the-key-may-do)
 - [Security](#security)
+- [Command line](#command-line)
+- [Exit codes](#exit-codes)
+- [PowerShell](#powershell)
+- [Use as a library](#use-as-a-library)
+- [Development](#development)
 
----
+## Choosing what the key may do
 
-## Why WebSocket-only
+An API key can do whatever its user can do. A key of `truenas_admin` can erase pools and lock you out, so give the skill its own user.
 
-The legacy REST API (`/api/v2.0/`) is deprecated in TrueNAS 25.04 and **removed in 26.04**. The JSON-RPC 2.0 / WebSocket API is the only one that survives, so the skill is WebSocket-only on purpose.
+`Readonly Admin` is the best starting point. TrueNAS also hides passwords and keys from that role. If you need more, combine roles:
 
-## Least-privilege user setup
+| To manage | Roles |
+|---|---|
+| Nothing, only look | `READONLY_ADMIN` |
+| Datasets and snapshots | `DATASET_WRITE`, `SNAPSHOT_WRITE`, `SNAPSHOT_TASK_WRITE` |
+| Replication | `REPLICATION_TASK_WRITE` |
+| Apps | `APPS_WRITE`, `CATALOG_WRITE` |
+| SMB and NFS shares | `SHARING_SMB_WRITE`, `SHARING_NFS_WRITE` |
+| Services | `SERVICE_WRITE` |
+| Pools and scrubs | `POOL_WRITE` |
 
-**Don't run this skill with a `truenas_admin` / Full Admin API key.** From TrueNAS 25.04 onwards API keys are tied to a user account and inherit that user's privileges — a key minted under `truenas_admin` can wipe pools, delete users, reconfigure networking, and reboot the box. An LLM that gets a confused instruction (or a leaked `.env`) shouldn't have that much rope.
-
-TrueNAS uses **role-based access control** ([RBAC reference](https://api.truenas.com/v25.04/rbac.html) · [Privileges UI guide](https://www.truenas.com/docs/scale/credentials/privileges/manageprivileges/)). You create a local user, assign them a group, then attach a **privilege** to the group that grants specific **roles** (e.g. `READONLY_ADMIN`, `SHARING_SMB_WRITE`, `DATASET_WRITE`). The API key issued under that user inherits those roles and *nothing else*.
-
-Discover the roles available on your TrueNAS version — they evolve release-to-release:
+Keep `ACCOUNT_WRITE` and `FULL_ADMIN` away from the skill. With either one it could give itself more rights.
 
 ```bash
+# Every role this NAS knows
 node scripts/truenas.mjs privilege.roles
+
+# What the key may do now
+node scripts/truenas.mjs --ping
 ```
 
-Common ones, by use case:
+### A custom set of roles
 
-| If you want the skill to… | Grant these roles |
+1. **Credentials → Groups → Add**: create a group, for example `claude-skill-snapshots`.
+2. **Credentials → Groups → Privileges → Add**: choose that group and the roles, and leave the web shell off.
+3. On the `claude-skill` user, turn **TrueNAS Access** off and add the new group under **Groups**.
+
+The existing key gets the new rights at the next login.
+
+### Checking the limit
+
+With a read-only key, this should end with "Not authorized" even after you confirm it:
+
+```bash
+node scripts/truenas.mjs pool.dataset.create '[{"name": "tank/permission-test"}]'
+```
+
+If it works, the role is too strong. Delete the dataset again.
+
+## Security
+
+**The approval step.** A command that changes something prints a plan and a code. The code belongs to that exact command, that NAS and, for uploads, that file. Any difference makes it useless. Methods that are not in the list of known reading methods are treated as changes. The step protects against mistakes. It does not protect against someone who has the key, or against a program that confirms its own plans.
+
+**Checking the NAS's identity.** Without one of these, someone on your network could pose as the NAS, and the program prints a warning:
+
+| Setting | When |
 |---|---|
-| Just read state (recommended starting point) | `READONLY_ADMIN` |
-| Manage datasets / snapshots / replication | `DATASET_WRITE`, `SNAPSHOT_WRITE`, `REPLICATION_TASK_WRITE` |
-| Manage TrueNAS Apps | `APPS_WRITE`, `CATALOG_WRITE` |
-| Manage SMB/NFS shares | `SHARING_SMB_WRITE`, `SHARING_NFS_WRITE` |
-| Run/scrub pools | `POOL_WRITE` |
-| Manage users themselves | `ACCOUNT_WRITE` (rarely needed — keep this on `truenas_admin`) |
+| `TRUENAS_TLS_FINGERPRINT` | Works for every certificate, including self-signed ones. Needs updating when the certificate changes |
+| `TRUENAS_VERIFY_TLS=1` | The certificate is from a public authority |
+| `TRUENAS_CA_FILE` | You run your own authority |
 
-`READONLY_ADMIN` also **redacts sensitive fields** in API output (passwords, keys), so it's the safest default while you're learning what the skill can do.
+The check happens before anything is sent.
 
-### UI walkthrough
+**How it logs in.** On TrueNAS 27 and later, the program proves that it has the key without sending it, and the proof only works on this one connection. On 25.10 the key is sent inside the encrypted connection. The NAS says which version it is, so if its certificate is not checked, an impostor could claim to be an old version and receive the key. Pinning the certificate prevents that, and so does `TRUENAS_AUTH=scram` on TrueNAS 27.
 
-The TrueNAS UI bundles user + role + privilege-group into one screen. You don't need to touch the Privileges page if a built-in role (`Readonly Admin`, `Full Admin`, `Sharing Admin`, …) fits — TrueNAS keeps a matching group like `truenas_readonly_administrators` pre-wired, and ticking the role auto-adds the user to it.
+**The key on your computer.** `.env` is ignored by git. Run `chmod 600 .env`, so that other accounts cannot read it. Downloads are created so that only you can read them.
 
-**Credentials → Users → Add**
+**Good habits.** Let the key expire after about 90 days, use one key for each purpose, and look at the [audit log](references/audit.md) from time to time.
 
-| Field | Value |
-|---|---|
-| **Username** | `claude-skill` (or anything memorable) |
-| **TrueNAS Access** | ✅ → pick a role: **Readonly Admin** to start |
-| **SMB Access** | ☐ off |
-| **Shell Access** | ☐ off |
-| **SSH Access** | ☐ off |
-| **Password / Confirm Password** | Long random — *or* tick **Disable Password** (recommended for API-only accounts; the API key still works without one) |
-| **Full Name** | `Claude TrueNAS Skill` (optional) |
-| **Groups** | Leave as-is — the role you ticked auto-fills the auxiliary group (e.g. `truenas_readonly_administrators`) |
-| **UID** | Next Available |
-| **Home Directory** | `/var/empty` (no real home, no shell, no surface area) |
+## Command line
 
-Click **Save**.
-
-> The hint under TrueNAS Access — *"Access to API can be granted after user has been created"* — is what you want: the role is now applied, and the next step is generating the key.
-
-**Credentials → API Keys → Add**
-
-- **Name:** `claude-skill`
-- **User:** `claude-skill` ← **must be the user you just made, not `truenas_admin`.**
-- **Expires:** ~90 days out (rotation cadence).
-- **Save and copy the key immediately.** TrueNAS shows it once.
-
-Put it in `.env`:
+`node scripts/truenas.mjs --help` lists every mode. Some details:
 
 ```bash
-TRUENAS_URL=https://nas.local
-TRUENAS_API_KEY=1-xxxxxxxxxxxxxxxxxxxx
-TRUENAS_USERNAME=claude-skill
-```
+# Parameters from a file, or from another program
+node scripts/truenas.mjs --describe app.create
+echo '[[["name", "=", "tank"]]]' | node scripts/truenas.mjs pool.query -
 
-### Verifying the scope
-
-```bash
-# Should succeed and show your new user + roles
-node scripts/truenas.mjs auth.me
-```
-
-Then attempt a write — should fail with `[EACCES] Not authorized` if you picked Readonly Admin:
-
-```bash
-# bash / zsh
-node scripts/truenas.mjs pool.dataset.create '[{"name":"tank/test-perms"}]'
-```
-
-```powershell
-# PowerShell — pipe via stdin (see PowerShell JSON quoting below)
-'[{"name":"tank/test-perms"}]' | node scripts/truenas.mjs pool.dataset.create -
-```
-
-If the write *succeeds*, the role is too broad — pick a narrower one or build a custom role.
-
-### Custom roles
-
-The "Learn about **custom roles**" link under the role dropdown sends you to **Credentials → Privileges**, where you can build a privilege that binds *specific* role atoms (e.g. `SNAPSHOT_WRITE` + `DATASET_READ` only) to a group:
-
-1. **Credentials → Groups → Add** — make a group, e.g. `claude-skill-snapshots`.
-2. **Credentials → Privileges → Add** — name it, attach the group, tick the role atoms, leave Web Shell off.
-3. On the user, **leave TrueNAS Access unticked** and instead add your custom group as an **auxiliary group** under Additional Details → Groups.
-4. Mint the API key under that user.
-
-### Scripted provisioning over the API
-
-You can mint the user/privilege/key over the API too. You'll need a **bootstrap key under `truenas_admin`** (or any user with `FULL_ADMIN`) for this one-time setup, then throw it away.
-
-```bash
-# 1. Create the user with its own primary group. Password is required but unused
-#    because we auth via API key. Shell omitted = no shell access.
-node scripts/truenas.mjs user.create '[{
-  "username": "claude-skill",
-  "full_name": "Claude TrueNAS Skill",
-  "group_create": true,
-  "password": "REPLACE_WITH_A_LONG_RANDOM_STRING",
-  "smb": false,
-  "shell": "/usr/sbin/nologin",
-  "ssh_password_enabled": false
-}]'
-# -> { "id": 42, "group": { "id": 100, "bsdgrp_gid": 3000, ... }, ... }
-
-# 2. Bind a privilege to that group with READONLY_ADMIN
-node scripts/truenas.mjs privilege.create '[{
-  "name": "claude-skill-readonly",
-  "local_groups": [3000],
-  "roles": ["READONLY_ADMIN"],
-  "web_shell": false
-}]'
-
-# 3. Mint an API key under the new user (NOT truenas_admin!)
-node scripts/truenas.mjs api_key.create '[{
-  "name": "claude-skill",
-  "username": "claude-skill",
-  "expires_at": {"$date": 1764547200000}
-}]'
-# -> { "id": 7, "key": "7-xxxxxxxxxxxxxxxxxxxx", ... }   <-- only shown once
-
-# 4. Drop the FULL_ADMIN bootstrap key, switch .env to the new one
-#    (and delete or expire the bootstrap key in the UI)
-```
-
-To **broaden** the privilege later — say you want to manage apps — update the privilege in place; the existing key picks up the new permissions on next call:
-
-```bash
-node scripts/truenas.mjs --query privilege.query --filter name = claude-skill-readonly --get
-# -> { "id": 12, ... }
-
-node scripts/truenas.mjs privilege.update '[12, {
-  "roles": ["READONLY_ADMIN", "APPS_WRITE", "CATALOG_WRITE"]
-}]'
-```
-
-## Hardening
-
-- **Set an `expires_at`** on the API key. 90 days is a reasonable rotation cadence. The UI does this automatically if you tick "Expires."
-- **One key per use case.** Separate read-only monitoring from write-y maintenance — two keys, two privileges, two `.env` files. Easier to revoke just one.
-- **Audit usage.** `audit.query` takes a single object with `services`, `query-filters`, and `query-options` (which must include `limit` or `count`):
-
-  ```bash
-  '[{"services":["MIDDLEWARE"],"query-filters":[],"query-options":{"order_by":["-timestamp"],"limit":50,"select":["timestamp","username","address","event","event_data","success"]}}]' \
-    | node scripts/truenas.mjs audit.query -
-  ```
-
-  If your `claude-skill` key shows up doing things you didn't intend, revoke it. The actual method called lives at `event_data.method`.
-- **Never reuse the key for human-driven scripts.** Keep the human admin path on `truenas_admin` with MFA; keep the skill on its own scoped user.
-
-## CLI reference
-
-```bash
-# Plain method call
-node scripts/truenas.mjs system.info
-node scripts/truenas.mjs alert.list
-
-# Query helper — wraps the [filters, options] shape
-node scripts/truenas.mjs --query pool.dataset.query \
-  --filter pool = tank --select name,used --limit 20
-
-# Job mode — long-running methods. Progress prints to stderr.
-node scripts/truenas.mjs --job pool.scrub '[1,"START"]'
-
-# Watch mode — tail any collection until Ctrl+C. JSON line per event.
+# Events, one JSON line each, until Ctrl+C. Reconnects by itself.
 node scripts/truenas.mjs --watch alert.list
 node scripts/truenas.mjs --watch app.stats
 
-# File I/O — via TrueNAS's /_upload and /_download HTTP endpoints
-node scripts/truenas.mjs --download config.save ./backup.db '[{"secretseed":true}]'
-node scripts/truenas.mjs --upload   config.upload ./backup.db
-node scripts/truenas.mjs --upload   update.file  ./TrueNAS-SCALE-25.10.3.update
+# Files. Downloads that hold secrets need confirming.
+node scripts/truenas.mjs --download config.save ./truenas-config.tar '[{"secretseed": true}]'
+node scripts/truenas.mjs --upload config.upload ./truenas-config.tar
 
-# Bulk — same method against many inputs in one RPC
-node scripts/truenas.mjs --job core.bulk '["service.restart", [["smb"], ["nfs"]]]'
-
-# Ping — connect + login + core.ping; prints the authenticated user
-node scripts/truenas.mjs --ping
-
-# Raw — pipe in a full JSON-RPC request
-echo '{"jsonrpc":"2.0","method":"system.info","id":1,"params":[]}' \
-  | node scripts/truenas.mjs --raw
-
-# Help
-node scripts/truenas.mjs --help
+# Many calls with one login. "job": true waits for that one to finish.
+echo '[
+  {"method": "service.control", "params": ["RESTART", "cifs"], "job": true},
+  {"method": "service.query", "params": [[["service", "=", "cifs"]]]}
+]' | node scripts/truenas.mjs --batch -
 ```
 
-The helper script auto-loads `.env` from the skill root. Existing `process.env` values still win — useful when CI sets the key as a secret.
+- Results go to standard output as JSON. Everything else goes to standard error.
+- `--batch` stops at the first failure, unless `--keep-going` is given. Its plan covers the whole list, with one code.
+- If the connection drops while a job runs, the program reconnects and finds the job again. It never sends a change twice.
+- All settings are described in [.env.example](.env.example). Environment variables win over the file. `TRUENAS_ENV_FILE` names another file, which helps if you have several NAS servers.
 
-## 2FA / TOTP
+## Exit codes
 
-If the user that owns the API key has TOTP enabled, the client returns `OTP_REQUIRED` from login. Provide the code via env:
-
-```bash
-TRUENAS_OTP=123456 node scripts/truenas.mjs system.info
-```
-
-For unattended use (cron, monitoring) prefer **not** enabling TOTP on the skill's API-only user — the API key is already the only credential. See [references/auth-2fa.md](references/auth-2fa.md).
-
-## Auth error messages
-
-The client surfaces the spec's `response_type` values as actionable errors:
-
-| Server says | Skill prints |
+| Code | Meaning |
 |---|---|
-| `AUTH_ERR` | "authentication failed for user 'X'. Check TRUENAS_USERNAME matches the user that owns the API key, and the key hasn't been revoked." |
-| `EXPIRED` | "credential for user 'X' has expired. Mint a new API key in the TrueNAS UI." |
-| `OTP_REQUIRED` (no `TRUENAS_OTP`) | "2FA required for user X. Set TRUENAS_OTP=<6-digit code> and re-run." |
-| `REDIRECT` | "server requested redirect (likely HA failover). Update TRUENAS_URL to point at: <target>" (exit code 6) |
+| 0 | It worked |
+| 1 | An unexpected error in this program |
+| 2 | Wrong arguments or settings |
+| 3 | No connection, or login refused |
+| 4 | TrueNAS refused the call, or the task failed |
+| 5 | A read got no answer in time. Safe to repeat |
+| 6 | This is the standby controller of a pair |
+| 7 | Needs confirmation |
+| 8 | Too many logins |
+| 9 | The outcome of a change is not known, or its job is still running. Check before repeating |
 
-## PowerShell JSON quoting
+## PowerShell
 
-The inline form `'[{"name":"tank/foo"}]'` works in bash/zsh but **PowerShell strips the inner `"` before Node sees them** and you'll get `Expected property name`. Three working alternatives, in order of recommendation:
+Windows PowerShell removes the double quotes inside an argument. Pipe the JSON in, and use `-` for the parameters:
 
 ```powershell
-# 1. Pipe via stdin — the `-` sentinel reads params from STDIN.
-#    Bulletproof, composable, works with here-strings. USE THIS BY DEFAULT.
-'[{"name":"tank/foo"}]' | node scripts/truenas.mjs pool.dataset.create -
-
-# 2. Load from a file. SINGLE QUOTES around '@params.json' —
-#    without them PowerShell tries to splat its own $params variable.
-'[{"name":"tank/foo"}]' | Out-File -Encoding utf8 -NoNewline params.json
-node scripts/truenas.mjs pool.dataset.create '@params.json'
-
-# 3. PowerShell stop-parsing token. GOTCHA: --% consumes the rest of the
-#    LINE — anything after it (including `;`, pipes, more PS commands) is
-#    treated as raw args to node. Safe only as the last thing on the line.
-node scripts/truenas.mjs pool.dataset.create --% [{"name":"tank/foo"}]
+'[{"name": "tank/test"}]' | node scripts/truenas.mjs pool.dataset.create -
 ```
 
-The script detects shell-stripped quotes and prints these hints if you hit the wall anyway.
+Or save it to a file. The single quotes matter:
 
-## Library usage
+```powershell
+node scripts/truenas.mjs pool.dataset.create '@params.json'
+```
+
+## Use as a library
 
 ```js
 import { TrueNASClient } from "./scripts/truenas.mjs";
 
-const c = new TrueNASClient();
-await c.connect();
-await c.login();
-const pools = await c.call("pool.query", [[], { select: ["name", "healthy"] }]);
-console.log(pools);
-c.close();
+const nas = new TrueNASClient(); // reads the same settings as the command line
+try {
+  await nas.connect();
+  console.log(await nas.call("pool.query", [[], { select: ["name", "healthy"] }]));
+} finally {
+  nas.close();
+}
 ```
 
-## Security
+A change throws an error, unless the client was made with `new TrueNASClient({ allowChanges: true })`. Only do that in code whose changes you have approved yourself. `nas.job(method, params)` starts a job and waits for it.
 
-- **Always use `https://` / `wss://`.** TrueNAS auto-revokes API keys it sees used over plain HTTP.
-- **Self-signed certs:** TLS verification is **off by default** because homelab boxes typically self-sign. Set `TRUENAS_VERIFY_TLS=1` if your box has a real cert.
-- **API key scope:** see [Least-privilege user setup](#least-privilege-user-setup) — don't run this skill with a Full Admin key.
-- **`.env` is gitignored.** Never commit `TRUENAS_API_KEY`.
+## Development
+
+```bash
+npm install
+npm test
+```
+
+The tests run against a fake NAS on your own computer and need `openssl`. They never read `.env` and never contact a real server. They also check every example in the guides against the API of both TrueNAS versions.
+
+To try the skill with your own NAS, run the smoke test. It only reads:
+
+```bash
+node scripts/smoke-test.mjs
+```
+
+`data/` is generated from the TrueNAS source code. For a new version, download the [middleware source](https://github.com/truenas/middleware), install its Python dependencies `pydantic` and `email-validator`, and run `tools/build-api-data.py`, which explains itself at the top.
